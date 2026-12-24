@@ -1,3 +1,4 @@
+pub mod transport;
 pub mod usb_hid;
 pub mod xinput;
 
@@ -20,6 +21,7 @@ pub struct DeviceInfo {
 pub struct BatteryInfo {
     pub battery_type: String,
     pub level: String,
+    pub level_value: Option<u8>,
     pub exact_percent_supported: bool,
 }
 

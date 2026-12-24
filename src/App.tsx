@@ -1,60 +1,105 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ControlPanel } from "./components/ControlPanel";
+import { listen } from "@tauri-apps/api/event";
+import { Gamepad2, Settings, SlidersHorizontal } from "lucide-react";
+import { AdjustmentsTab } from "./components/AdjustmentsTab";
+import { CombosBar } from "./components/CombosBar";
 import { ControllerVisualizer } from "./components/ControllerVisualizer";
 import { ProfilesPanel } from "./components/ProfilesPanel";
+import { SystemTab } from "./components/SystemTab";
+import gamesirTextBlack from "./assets/gamesirtext-black.png";
+import gamesirTextWhite from "./assets/gamesirtext-white.png";
+import { Titlebar } from "./components/Titlebar";
+import { Badge, Card } from "./components/ui";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "./components/ui/tabs";
+import {
+  AnchoredToastProvider,
+  ToastProvider,
+  toastManager,
+  type ToastType,
+} from "./components/ui/toast";
+import { TRANSLATIONS } from "./i18n";
 import type {
   AppConfig,
   ControllerProfile,
   ControllerSnapshot,
   DeviceInfo,
+  LanguageId,
+  ThemeId,
+  TransportProbeResult,
   UsbDeviceSummary,
   VirtualPadStatus,
 } from "./types/nova";
 import "./App.css";
 
-type ActiveTab = "explorer" | "controls" | "profiles";
+type ActiveTab = "controller" | "adjustments" | "system";
 
 function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("explorer");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("controller");
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [usbDevices, setUsbDevices] = useState<UsbDeviceSummary[]>([]);
   const [snapshot, setSnapshot] = useState<ControllerSnapshot | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [foregroundExe, setForegroundExe] = useState<string | null>(null);
+  const [transportProbe, setTransportProbe] = useState<TransportProbeResult | null>(null);
+  const [probingTransport, setProbingTransport] = useState<boolean>(false);
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
   const [vpadStatus, setVpadStatus] = useState<VirtualPadStatus>({
     active: false,
     sourceSlot: 0,
     error: null,
   });
-  const [showProcessed, setShowProcessed] = useState<boolean>(false);
-  const [statusMsg, setStatusMsg] = useState<string>("Ready");
   const [selectedSlot, setSelectedSlot] = useState<number>(0);
+
+  const notify = (title: string, type: ToastType = "default", id?: string, description?: string) => {
+    toastManager.add({ id, title, description, type });
+  };
+
+  const lang: LanguageId = config?.language === "en" ? "en" : "pt";
+  const theme: ThemeId = config?.theme ?? "space-purple";
+  const textLogoSrc = theme === "light" ? gamesirTextBlack : gamesirTextWhite;
+  const isPt = lang === "pt";
+  const t = TRANSLATIONS[lang];
 
   const activeProfile: ControllerProfile | null = config
     ? config.profiles.find((p) => p.id === config.activeProfileId) ?? config.profiles[0] ?? null
     : null;
 
   useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
     invoke<AppConfig>("load_config")
       .then((cfg) => setConfig(cfg))
-      .catch((err) => setStatusMsg(`Config error: ${String(err)}`));
+      .catch((err) => notify(`Config error: ${String(err)}`, "error", "cfg-err"));
     invoke<VirtualPadStatus>("get_virtual_pad_status")
       .then((st) => setVpadStatus(st))
       .catch(() => {});
-  }, []);
+    invoke<boolean>("get_autostart_enabled")
+      .then((enabled) => setAutostartEnabled(enabled))
+      .catch(() => {});
+
+    const unlistenPromise = listen<AppConfig>("nova:config-updated", (event) => {
+      setConfig(event.payload);
+      notify(isPt ? "Sincronizado" : "Synced", "success", "tray-sync");
+    });
+
+    return () => {
+      unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, [isPt]);
 
   const persistConfig = async (updatedCfg: AppConfig, message?: string) => {
     setConfig(updatedCfg);
     try {
       await invoke("save_config", { cfg: updatedCfg });
-      if (message) setStatusMsg(message);
+      if (message) notify(message, "success", "save-status");
     } catch (err) {
-      setStatusMsg(`Save error: ${String(err)}`);
+      notify(`Save error: ${String(err)}`, "error", "save-status");
     }
   };
 
-  // Poll USB/HID, XInput presence & virtual pad status every 500 ms
   useEffect(() => {
     const scan = async () => {
       try {
@@ -70,7 +115,7 @@ function App() {
           setSelectedSlot(xinputList[0].slot);
         }
       } catch (err) {
-        setStatusMsg(`Scan error: ${String(err)}`);
+        notify(`Scan error: ${String(err)}`, "error", "scan-err");
       }
     };
 
@@ -79,19 +124,13 @@ function App() {
     return () => clearInterval(timer);
   }, [selectedSlot]);
 
-  // Poll foreground executable for automatic profile switching (~1.5 s)
   useEffect(() => {
     const checkForeground = async () => {
       try {
         const exe = await invoke<string | null>("get_foreground_executable");
         setForegroundExe(exe);
 
-        if (
-          !exe ||
-          !config ||
-          !config.autoSwitchEnabled ||
-          exe === "nova-control.exe"
-        ) {
+        if (!exe || !config || !config.autoSwitchEnabled || exe === "nova-control.exe") {
           return;
         }
 
@@ -101,7 +140,7 @@ function App() {
         if (matched && matched.id !== config.activeProfileId) {
           await persistConfig(
             { ...config, activeProfileId: matched.id },
-            `Auto-switched: ${matched.name}`
+            `${matched.name}`
           );
         }
       } catch {
@@ -114,7 +153,6 @@ function App() {
     return () => clearInterval(timer);
   }, [config]);
 
-  // Fast 60 Hz polling for live inputs when an XInput device is connected
   useEffect(() => {
     if (devices.length === 0) {
       setSnapshot(null);
@@ -124,15 +162,9 @@ function App() {
     let cancelled = false;
     const pollInput = async () => {
       try {
-        const snap =
-          showProcessed && activeProfile
-            ? await invoke<ControllerSnapshot | null>("preview_processed_state", {
-                slot: selectedSlot,
-                profile: activeProfile,
-              })
-            : await invoke<ControllerSnapshot | null>("read_controller_state", {
-                slot: selectedSlot,
-              });
+        const snap = await invoke<ControllerSnapshot | null>("read_controller_state", {
+          slot: selectedSlot,
+        });
         if (!cancelled) {
           setSnapshot(snap);
         }
@@ -149,30 +181,55 @@ function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [devices.length, selectedSlot, showProcessed, activeProfile]);
+  }, [devices.length, selectedSlot]);
 
   const pulseVibration = async (left: number, right: number, label: string) => {
     if (!snapshot) return;
     try {
-      setStatusMsg(`Testing ${label}...`);
       await invoke("set_vibration", { slot: snapshot.device.slot, left, right });
       setTimeout(async () => {
         await invoke("set_vibration", { slot: snapshot.device.slot, left: 0, right: 0 });
-        setStatusMsg(`${label} OK`);
       }, 240);
+      notify(`${isPt ? "Vibração" : "Vibration"}: ${label}`, "default", "vib-status");
     } catch (err) {
-      setStatusMsg(`Vibration error: ${String(err)}`);
+      notify(`Vibration error: ${String(err)}`, "error", "vib-status");
     }
   };
 
-  const stopVibration = async () => {
-    if (!snapshot) return;
+  const handleSelectVibrationLevel = async (percent: number) => {
     try {
-      await invoke("set_vibration", { slot: snapshot.device.slot, left: 0, right: 0 });
-      setStatusMsg("Vibration stopped");
+      const updated = await invoke<AppConfig>("set_vibration_level", {
+        slot: selectedSlot,
+        levelPercent: percent,
+      });
+      setConfig(updated);
+      notify(`${isPt ? "Vibração" : "Vibration"}: ${percent}%`, "success", "vib-status");
     } catch (err) {
-      setStatusMsg(`Stop error: ${String(err)}`);
+      notify(`Vibration error: ${String(err)}`, "error", "vib-status");
     }
+  };
+
+  const handleResetProfile = async () => {
+    if (!config || !activeProfile) return;
+    const reset: ControllerProfile = {
+      ...activeProfile,
+      leftStickDeadzone: 0.08,
+      rightStickDeadzone: 0.08,
+      leftStickCurve: 1.0,
+      rightStickCurve: 1.0,
+      triggerDeadzone: 0.02,
+      vibrationScale: 1.0,
+      leftVibrationScale: 1.0,
+      rightVibrationScale: 1.0,
+      buttonRemap: {},
+      turboButtons: [],
+      turboRateHz: 15.0,
+    };
+    await saveProfileChange(reset);
+    if (devices.length > 0) {
+      await invoke("set_vibration", { slot: selectedSlot, left: 0, right: 0 }).catch(() => {});
+    }
+    notify(isPt ? "Definições repostas" : "Settings reset", "success", "save-status");
   };
 
   const saveProfileChange = async (updatedProfile: ControllerProfile) => {
@@ -180,7 +237,7 @@ function App() {
     const updatedProfiles = config.profiles.map((p) =>
       p.id === updatedProfile.id ? updatedProfile : p
     );
-    await persistConfig({ ...config, profiles: updatedProfiles }, "Profile saved");
+    await persistConfig({ ...config, profiles: updatedProfiles });
   };
 
   const handleToggleVirtualPad = async (active: boolean) => {
@@ -193,11 +250,11 @@ function App() {
       if (config) {
         await persistConfig(
           { ...config, operatingMode: active ? "virtualActive" : "passive" },
-          active ? "Virtual pad started" : "Virtual pad stopped"
+          active ? t.virtualActive : t.passive
         );
       }
     } catch (err) {
-      setStatusMsg(`Virtual pad error: ${String(err)}`);
+      notify(`ViGEm error: ${String(err)}`, "error", "vigem-status");
     }
   };
 
@@ -205,7 +262,7 @@ function App() {
     if (!config) return;
     const found = config.profiles.find((p) => p.id === id);
     if (!found) return;
-    persistConfig({ ...config, activeProfileId: id }, `Active: ${found.name}`);
+    persistConfig({ ...config, activeProfileId: id }, found.name);
   };
 
   const handleCreateProfile = (name: string, executable: string | null) => {
@@ -220,12 +277,8 @@ function App() {
       turboButtons: [...activeProfile.turboButtons],
     };
     persistConfig(
-      {
-        ...config,
-        activeProfileId: id,
-        profiles: [...config.profiles, created],
-      },
-      `Created: ${name}`
+      { ...config, activeProfileId: id, profiles: [...config.profiles, created] },
+      name
     );
   };
 
@@ -234,7 +287,7 @@ function App() {
     const updatedProfiles = config.profiles.map((p) =>
       p.id === id ? { ...p, name, executable } : p
     );
-    persistConfig({ ...config, profiles: updatedProfiles }, `Updated: ${name}`);
+    persistConfig({ ...config, profiles: updatedProfiles }, name);
   };
 
   const handleDuplicateProfile = (id: string) => {
@@ -250,10 +303,7 @@ function App() {
       buttonRemap: { ...src.buttonRemap },
       turboButtons: [...src.turboButtons],
     };
-    persistConfig(
-      { ...config, profiles: [...config.profiles, copy] },
-      `Duplicated: ${src.name}`
-    );
+    persistConfig({ ...config, profiles: [...config.profiles, copy] }, copy.name);
   };
 
   const handleDeleteProfile = (id: string) => {
@@ -261,200 +311,249 @@ function App() {
     const remaining = config.profiles.filter((p) => p.id !== id);
     const nextActiveId =
       config.activeProfileId === id ? remaining[0].id : config.activeProfileId;
-    persistConfig(
-      { ...config, activeProfileId: nextActiveId, profiles: remaining },
-      "Profile deleted"
-    );
+    persistConfig({ ...config, activeProfileId: nextActiveId, profiles: remaining });
   };
 
   const handleToggleAutoSwitch = (enabled: boolean) => {
     if (!config) return;
-    persistConfig(
-      { ...config, autoSwitchEnabled: enabled },
-      enabled ? "Auto-switch enabled" : "Auto-switch disabled"
-    );
+    persistConfig({ ...config, autoSwitchEnabled: enabled });
   };
 
-  const primaryUsb = usbDevices[0] ?? null;
+  const handleToggleAutostart = async (enabled: boolean) => {
+    try {
+      const result = await invoke<boolean>("set_autostart_enabled", { enabled });
+      setAutostartEnabled(result);
+    } catch (err) {
+      notify(`Autostart error: ${String(err)}`, "error", "autostart-err");
+    }
+  };
+
+  const handleExportProfiles = () => {
+    if (!config) return;
+    const blob = new Blob([JSON.stringify(config, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "nova-control-profiles.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(isPt ? "Perfis exportados (JSON)" : "Profiles exported (JSON)", "success", "export");
+  };
+
+  const handleImportProfiles = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<AppConfig>;
+      if (!parsed.profiles || !Array.isArray(parsed.profiles) || parsed.profiles.length === 0) {
+        notify("Invalid JSON", "error", "import");
+        return;
+      }
+      const nextCfg: AppConfig = {
+        operatingMode: parsed.operatingMode === "virtualActive" ? "virtualActive" : "passive",
+        activeProfileId:
+          parsed.activeProfileId && parsed.profiles.some((p) => p.id === parsed.activeProfileId)
+            ? parsed.activeProfileId
+            : parsed.profiles[0].id,
+        autoSwitchEnabled:
+          typeof parsed.autoSwitchEnabled === "boolean" ? parsed.autoSwitchEnabled : true,
+        screenshotGesturesEnabled:
+          typeof parsed.screenshotGesturesEnabled === "boolean"
+            ? parsed.screenshotGesturesEnabled
+            : true,
+        language: parsed.language === "en" ? "en" : "pt",
+        theme: parsed.theme ?? "space-purple",
+        profiles: parsed.profiles,
+      };
+      await persistConfig(nextCfg, `Imported ${nextCfg.profiles.length}`);
+    } catch (err) {
+      notify(`Import error: ${String(err)}`, "error", "import");
+    }
+  };
+
+  const handleToggleScreenshotGestures = (enabled: boolean) => {
+    if (!config) return;
+    persistConfig({ ...config, screenshotGesturesEnabled: enabled });
+  };
+
+  const handleTestSave30s = () => {
+    invoke("trigger_save_last_30s", { slot: selectedSlot }).catch(() => {});
+    notify(isPt ? "Últimos 30 s enviados" : "Last 30 s triggered", "default", "cap", "Win+Alt+G");
+  };
+
+  const handleTestToggleRecord = () => {
+    invoke("trigger_toggle_record", { slot: selectedSlot }).catch(() => {});
+    notify(isPt ? "Gravação alternada" : "Recording toggled", "default", "cap", "Win+Alt+R");
+  };
+
+  const handleProbeTransport = async () => {
+    if (!snapshot) return;
+    setProbingTransport(true);
+    notify(isPt ? "A medir cadência..." : "Measuring cadence...", "default", "probe");
+    try {
+      const res = await invoke<TransportProbeResult>("probe_transport", {
+        slot: snapshot.device.slot,
+      });
+      setTransportProbe(res);
+      notify(res.transport, "success", "probe");
+    } catch (err) {
+      notify(`Probe error: ${String(err)}`, "error", "probe");
+    } finally {
+      setProbingTransport(false);
+    }
+  };
+
+  const primaryUsb =
+    usbDevices.find((d) => d.pid.toLowerCase() === "0x1040") ?? usbDevices[0] ?? null;
   const isConnected = devices.length > 0;
 
   return (
-    <main className="container">
-      <header className="header">
-        <div>
-          <h1>Nova Control</h1>
-          <p className="subtitle">GameSir T4 Nova Lite Companion</p>
-        </div>
-        <div className="header-right">
-          <span className={isConnected ? "status-pill online" : "status-pill offline"}>
-            {isConnected ? "Controller Connected" : primaryUsb ? "Dongle Standby" : "Disconnected"}
-          </span>
-          {activeProfile && <span className="status-pill online">{activeProfile.name}</span>}
-          {vpadStatus.active && <span className="status-pill online">ViGEm Active</span>}
-          <span className="badge">{statusMsg}</span>
-        </div>
-      </header>
+    <ToastProvider position="bottom-right">
+      <AnchoredToastProvider>
+        <Titlebar theme={theme} />
+        <main className="container">
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as ActiveTab)}
+          >
+            {/* Ultra-clean COSS UI Top Bar with Underline Tabs */}
+            <header className="coss-topbar coss-topbar-underline coss-topbar-compact">
+              <TabsList variant="underline">
+                <TabsTab value="controller">
+                  <Gamepad2 size={14} />
+                  {isPt ? "Comando" : "Controller"}
+                </TabsTab>
+                <TabsTab value="adjustments">
+                  <SlidersHorizontal size={14} />
+                  {isPt ? "Ajustes" : "Adjustments"}
+                </TabsTab>
+                <TabsTab value="system">
+                  <Settings size={14} />
+                  {isPt ? "Sistema" : "System"}
+                </TabsTab>
+              </TabsList>
 
-      <nav className="tabs">
-        <button
-          type="button"
-          className={activeTab === "explorer" ? "tab active" : "tab"}
-          onClick={() => setActiveTab("explorer")}
-        >
-          Device Explorer
-        </button>
-        <button
-          type="button"
-          className={activeTab === "controls" ? "tab active" : "tab"}
-          onClick={() => setActiveTab("controls")}
-        >
-          Controls &amp; Tuning
-        </button>
-        <button
-          type="button"
-          className={activeTab === "profiles" ? "tab active" : "tab"}
-          onClick={() => setActiveTab("profiles")}
-        >
-          Profiles &amp; Automation
-        </button>
-      </nav>
-
-      {activeTab === "explorer" ? (
-        <>
-          <section className="card monitor-card">
-            <div className="card-header">
-              <h2>Live Input Monitor</h2>
-              <div className="header-right">
-                <button
-                  type="button"
-                  className={showProcessed ? "btn-selected" : ""}
-                  onClick={() => setShowProcessed((v) => !v)}
-                >
-                  {showProcessed ? "Showing: Processed" : "Showing: Raw"}
-                </button>
-                {isConnected && (
-                  <span className="mini-label">Slot {selectedSlot + 1} · ~60 Hz</span>
-                )}
+              <div className="coss-topbar-right">
+                <Badge variant={isConnected ? "success" : "warning"}>
+                  {isConnected ? t.connected : primaryUsb ? t.standby : t.disconnected}
+                </Badge>
               </div>
-            </div>
-            <ControllerVisualizer input={snapshot?.input ?? null} />
-          </section>
+            </header>
 
-          <section className="grid">
-            <div className="card">
-              <h2>Hardware Identity</h2>
-              {primaryUsb ? (
-                <dl className="info-list">
-                  <div>
-                    <dt>Model</dt>
-                    <dd>{primaryUsb.modelName}</dd>
-                  </div>
-                  <div>
-                    <dt>VID : PID</dt>
-                    <dd>
-                      <code>
-                        {primaryUsb.vid}:{primaryUsb.pid}
-                      </code>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Mode</dt>
-                    <dd>{primaryUsb.connectionMode}</dd>
-                  </div>
-                  <div>
-                    <dt>Vendor HID (0xFF7A)</dt>
-                    <dd>{primaryUsb.vendorHidPresent ? "Detected" : "Not present"}</dd>
-                  </div>
-                  <div>
-                    <dt>HID Interfaces</dt>
-                    <dd>{primaryUsb.interfaceCount}</dd>
-                  </div>
-                </dl>
-              ) : (
-                <p className="muted">No GameSir (VID_3537) device detected.</p>
-              )}
-            </div>
-
-            <div className="card">
-              <h2>XInput Status</h2>
-              {snapshot ? (
-                <dl className="info-list">
-                  <div>
-                    <dt>Slot</dt>
-                    <dd>Player {snapshot.device.slot + 1}</dd>
-                  </div>
-                  <div>
-                    <dt>Protocol</dt>
-                    <dd>{snapshot.device.protocol}</dd>
-                  </div>
-                  <div>
-                    <dt>Vibration</dt>
-                    <dd>{snapshot.device.supportsVibration ? "Supported (L/R)" : "Not reported"}</dd>
-                  </div>
-                  <div>
-                    <dt>Battery (XInput)</dt>
-                    <dd>
-                      {snapshot.device.battery.batteryType} / {snapshot.device.battery.level}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Exact %</dt>
-                    <dd className="muted">Unavailable via XInput (P3)</dd>
-                  </div>
-                </dl>
-              ) : (
-                <p className="muted">Connect or wake the controller to view live XInput status.</p>
-              )}
-              {devices.length > 1 && (
-                <div className="slot-switcher">
-                  {devices.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      className={d.slot === selectedSlot ? "btn-selected" : ""}
-                      onClick={() => setSelectedSlot(d.slot)}
-                    >
-                      Slot {d.slot + 1}
-                    </button>
-                  ))}
+        <TabsPanel value="controller">
+          <div className="coss-stack">
+            <Card className="nh-main-panel">
+              <div className="nh-panel-topbar">
+                <div className="nh-slot-bar">
+                  <span className={isConnected ? "nh-slot-tab active" : "nh-slot-tab"}>
+                    {isConnected ? (
+                      <>
+                        {`Slot ${selectedSlot + 1} · `}
+                        <img
+                          src={textLogoSrc}
+                          alt="GameSir"
+                          className="inline-wordmark"
+                          draggable={false}
+                        />
+                        {` T4 Nova Lite${activeProfile ? ` · ${activeProfile.name}` : ""}`}
+                      </>
+                    ) : primaryUsb ? (
+                      <>
+                        <img
+                          src={textLogoSrc}
+                          alt="GameSir"
+                          className="inline-wordmark"
+                          draggable={false}
+                        />
+                        {` T4 Nova Lite · ${primaryUsb.connectionMode}`}
+                      </>
+                    ) : (
+                      t.noDevice
+                    )}
+                  </span>
                 </div>
-              )}
+              </div>
+
+              <ControllerVisualizer
+                input={snapshot?.input ?? null}
+                battery={snapshot?.device.battery ?? null}
+                transportLabel={transportProbe?.transport ?? primaryUsb?.connectionMode ?? null}
+                isPt={isPt}
+                theme={theme}
+                onPulseMotor={pulseVibration}
+                onSelectVibrationLevel={handleSelectVibrationLevel}
+                vibrationPercent={Math.round((activeProfile?.vibrationScale ?? 1) * 100)}
+                connected={isConnected}
+              />
+            </Card>
+
+            <CombosBar lang={lang} />
+          </div>
+        </TabsPanel>
+
+        <TabsPanel value="adjustments">
+          {activeProfile && config ? (
+            <div className="coss-stack">
+              <AdjustmentsTab
+                lang={lang}
+                profile={activeProfile}
+                input={snapshot?.input ?? null}
+                vpadStatus={vpadStatus}
+                screenshotGesturesEnabled={config.screenshotGesturesEnabled ?? true}
+                connected={isConnected}
+                onChange={saveProfileChange}
+                onToggleScreenshotGestures={handleToggleScreenshotGestures}
+                onTestSave30s={handleTestSave30s}
+                onTestToggleRecord={handleTestToggleRecord}
+                onResetProfile={handleResetProfile}
+                onToggleVirtualPad={handleToggleVirtualPad}
+              />
+              <ProfilesPanel
+                config={config}
+                foregroundExe={foregroundExe}
+                autostartEnabled={autostartEnabled}
+                onToggleAutostart={handleToggleAutostart}
+                onExportProfiles={handleExportProfiles}
+                onImportProfiles={handleImportProfiles}
+                onToggleAutoSwitch={handleToggleAutoSwitch}
+                onSelectProfile={handleSelectProfile}
+                onCreateProfile={handleCreateProfile}
+                onUpdateProfileMeta={handleUpdateProfileMeta}
+                onDuplicateProfile={handleDuplicateProfile}
+                onDeleteProfile={handleDeleteProfile}
+              />
             </div>
-          </section>
-        </>
-      ) : activeTab === "controls" ? (
-        activeProfile ? (
-          <ControlPanel
-            profile={activeProfile}
-            vpadStatus={vpadStatus}
+          ) : (
+            <Card>
+              <p className="muted">Loading...</p>
+            </Card>
+          )}
+        </TabsPanel>
+
+        <TabsPanel value="system">
+          <SystemTab
+            lang={lang}
+            theme={theme}
+            autostartEnabled={autostartEnabled}
+            primaryUsb={primaryUsb}
+            transportProbe={transportProbe}
+            probingTransport={probingTransport}
             connected={isConnected}
-            onChange={saveProfileChange}
-            onToggleVirtualPad={handleToggleVirtualPad}
-            onTestVibration={pulseVibration}
-            onStopVibration={stopVibration}
+            onChangeLanguage={(nextLang) =>
+              config && persistConfig({ ...config, language: nextLang })
+            }
+            onChangeTheme={(nextTheme) =>
+              config && persistConfig({ ...config, theme: nextTheme })
+            }
+            onToggleAutostart={handleToggleAutostart}
+            onExportProfiles={handleExportProfiles}
+            onImportProfiles={handleImportProfiles}
+            onProbeTransport={handleProbeTransport}
           />
-        ) : (
-          <section className="card">
-            <p className="muted">Loading profile...</p>
-          </section>
-        )
-      ) : config ? (
-        <ProfilesPanel
-          config={config}
-          foregroundExe={foregroundExe}
-          onToggleAutoSwitch={handleToggleAutoSwitch}
-          onSelectProfile={handleSelectProfile}
-          onCreateProfile={handleCreateProfile}
-          onUpdateProfileMeta={handleUpdateProfileMeta}
-          onDuplicateProfile={handleDuplicateProfile}
-          onDeleteProfile={handleDeleteProfile}
-        />
-      ) : (
-        <section className="card">
-          <p className="muted">Loading profiles...</p>
-        </section>
-      )}
-    </main>
+        </TabsPanel>
+          </Tabs>
+        </main>
+      </AnchoredToastProvider>
+    </ToastProvider>
   );
 }
 

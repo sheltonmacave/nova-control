@@ -31,6 +31,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_language() -> String {
+    "pt".to_string()
+}
+
+fn default_theme() -> String {
+    "space-purple".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControllerProfile {
@@ -86,6 +94,12 @@ pub struct AppConfig {
     pub active_profile_id: String,
     #[serde(default = "default_true")]
     pub auto_switch_enabled: bool,
+    #[serde(default = "default_true")]
+    pub screenshot_gestures_enabled: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
     pub profiles: Vec<ControllerProfile>,
 }
 
@@ -95,6 +109,9 @@ impl Default for AppConfig {
             operating_mode: OperatingMode::Passive,
             active_profile_id: "default".to_string(),
             auto_switch_enabled: true,
+            screenshot_gestures_enabled: true,
+            language: default_language(),
+            theme: default_theme(),
             profiles: vec![ControllerProfile::default()],
         }
     }

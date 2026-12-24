@@ -1,7 +1,15 @@
 export interface BatteryInfo {
   batteryType: string;
   level: string;
+  levelValue: number | null;
   exactPercentSupported: boolean;
+}
+
+export interface TransportProbeResult {
+  transport: string;
+  averageIntervalMs: number | null;
+  samples: number;
+  confidence: string;
 }
 
 export interface UsbDeviceSummary {
@@ -41,6 +49,8 @@ export interface ControllerSnapshot {
 }
 
 export type OperatingMode = "passive" | "virtualActive";
+export type ThemeId = "space-purple" | "orange" | "dark" | "light";
+export type LanguageId = "pt" | "en";
 
 export interface VirtualPadStatus {
   active: boolean;
@@ -69,6 +79,9 @@ export interface AppConfig {
   operatingMode: OperatingMode;
   activeProfileId: string;
   autoSwitchEnabled: boolean;
+  screenshotGesturesEnabled: boolean;
+  language: LanguageId;
+  theme: ThemeId;
   profiles: ControllerProfile[];
 }
 

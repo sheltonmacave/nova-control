@@ -1,9 +1,15 @@
 import { useState } from "react";
+import { Check, Copy, Edit3, FolderPlus, Monitor, Trash2 } from "lucide-react";
+import { Badge, Button, Card, CardHeader, Switch } from "./ui";
 import type { AppConfig, ControllerProfile } from "../types/nova";
 
 interface ProfilesPanelProps {
   config: AppConfig;
   foregroundExe: string | null;
+  autostartEnabled: boolean;
+  onToggleAutostart: (enabled: boolean) => void;
+  onExportProfiles: () => void;
+  onImportProfiles: (file: File) => void;
   onToggleAutoSwitch: (enabled: boolean) => void;
   onSelectProfile: (id: string) => void;
   onCreateProfile: (name: string, executable: string | null) => void;
@@ -27,6 +33,7 @@ export function ProfilesPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editExe, setEditExe] = useState("");
+  const isPt = config.language !== "en";
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,59 +60,44 @@ export function ProfilesPanel({
   };
 
   return (
-    <div className="controls-stack">
-      {/* Automation Banner */}
-      <section className="card vpad-banner">
-        <div>
-          <h2>Automatic Game Switching</h2>
-          <p className="muted">
-            Monitors the active Windows window (~1.5 s) and automatically applies any profile
-            matching the executable name. Current foreground:{" "}
-            <code>{foregroundExe ?? "—"}</code>
-          </p>
-        </div>
-        <div className="vpad-actions">
-          <span className={config.autoSwitchEnabled ? "status-pill online" : "status-pill offline"}>
-            {config.autoSwitchEnabled ? "Auto-Switch ON" : "Auto-Switch OFF"}
-          </span>
-          <button
-            type="button"
-            className={config.autoSwitchEnabled ? "btn-selected" : "btn-primary"}
-            onClick={() => onToggleAutoSwitch(!config.autoSwitchEnabled)}
-          >
-            {config.autoSwitchEnabled ? "Disable" : "Enable"}
-          </button>
-        </div>
-      </section>
-
-      {/* Create Profile */}
-      <section className="card">
-        <h2>Create New Profile</h2>
-        <form className="profile-form" onSubmit={handleCreate}>
-          <input
-            type="text"
-            placeholder="Profile name (e.g. EA FC 25)"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
+    <Card>
+      <CardHeader
+        icon={<Monitor size={15} />}
+        title={isPt ? "Perfis de Jogo" : "Game Profiles"}
+        description={
+          isPt
+            ? `Troca automática ativa (${foregroundExe ?? "—"})`
+            : `Auto-switch active (${foregroundExe ?? "—"})`
+        }
+        action={
+          <Switch
+            checked={config.autoSwitchEnabled}
+            onChange={onToggleAutoSwitch}
+            label={isPt ? "Troca automática" : "Auto-switch"}
           />
-          <input
-            type="text"
-            placeholder="Game executable (e.g. fc25.exe)"
-            value={newExe}
-            onChange={(e) => setNewExe(e.target.value)}
-          />
-          <button type="submit" className="btn-primary" disabled={!newName.trim()}>
-            + Add Profile
-          </button>
-        </form>
-        <p className="mini-label form-hint">
-          Tip: New profiles copy the settings of the currently active profile so you can tweak them
-          quickly in <strong>Controls &amp; Tuning</strong>.
-        </p>
-      </section>
+        }
+      />
 
-      {/* Profile List */}
-      <section className="grid-2">
+      <form className="profile-form" onSubmit={handleCreate} style={{ marginBottom: 14 }}>
+        <input
+          type="text"
+          placeholder={isPt ? "Nome (ex.: EA FC 25)" : "Name (e.g. EA FC 25)"}
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+        />
+        <input
+          type="text"
+          placeholder={isPt ? "Executável (ex.: fc25.exe)" : "Executable (e.g. fc25.exe)"}
+          value={newExe}
+          onChange={(e) => setNewExe(e.target.value)}
+        />
+        <Button type="submit" variant="primary" disabled={!newName.trim()}>
+          <FolderPlus size={14} />
+          {isPt ? "Adicionar" : "Add"}
+        </Button>
+      </form>
+
+      <div className="grid-2">
         {config.profiles.map((p) => {
           const isActive = p.id === config.activeProfileId;
           const isEditing = editingId === p.id;
@@ -113,89 +105,92 @@ export function ProfilesPanel({
           const turboCount = (p.turboButtons ?? []).length;
 
           return (
-            <div key={p.id} className={isActive ? "card profile-card active" : "card profile-card"}>
+            <div
+              key={p.id}
+              className={isActive ? "coss-subpanel profile-card active" : "coss-subpanel profile-card"}
+            >
               {isEditing ? (
                 <div className="profile-edit">
                   <input
                     type="text"
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
-                    placeholder="Profile name"
+                    placeholder={isPt ? "Nome do perfil" : "Profile name"}
                   />
                   <input
                     type="text"
                     value={editExe}
                     onChange={(e) => setEditExe(e.target.value)}
-                    placeholder="Executable (e.g. game.exe)"
+                    placeholder={isPt ? "Executável (ex.: game.exe)" : "Executable (e.g. game.exe)"}
                   />
-                  <div className="vib-row">
-                    <button type="button" className="btn-primary" onClick={() => saveEdit(p.id)}>
-                      Save
-                    </button>
-                    <button type="button" onClick={() => setEditingId(null)}>
-                      Cancel
-                    </button>
+                  <div className="coss-row-actions">
+                    <Button size="sm" variant="primary" onClick={() => saveEdit(p.id)}>
+                      {isPt ? "Guardar" : "Save"}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>
+                      {isPt ? "Cancelar" : "Cancel"}
+                    </Button>
                   </div>
                 </div>
               ) : (
                 <>
                   <div className="profile-head">
                     <div>
-                      <h3>{p.name}</h3>
+                      <h3 style={{ margin: 0, fontSize: "0.95rem" }}>{p.name}</h3>
                       <span className="mini-label">
-                        App: <code>{p.executable ?? "Manual only"}</code>
+                        <code className="nh-mono-tag">
+                          {p.executable ?? (isPt ? "Manual" : "Manual")}
+                        </code>
                       </span>
                     </div>
-                    {isActive && <span className="status-pill online">Active</span>}
+                    {isActive && <Badge variant="accent">{isPt ? "Ativo" : "Active"}</Badge>}
                   </div>
 
                   <div className="profile-stats">
-                    <span className="input-chip">
-                      LS DZ {Math.round(p.leftStickDeadzone * 100)}%
-                    </span>
-                    <span className="input-chip">
-                      RS DZ {Math.round(p.rightStickDeadzone * 100)}%
-                    </span>
-                    <span className="input-chip">
-                      Curve {p.leftStickCurve.toFixed(1)}/{p.rightStickCurve.toFixed(1)}
-                    </span>
-                    <span className="input-chip">
+                    <span className="nh-stat-chip">
                       Vib {Math.round(p.vibrationScale * 100)}%
                     </span>
-                    {remapCount > 0 && <span className="input-chip">{remapCount} Remap</span>}
-                    {turboCount > 0 && <span className="input-chip">{turboCount} Turbo</span>}
+                    <span className="nh-stat-chip">
+                      LS {Math.round(p.leftStickDeadzone * 100)}%
+                    </span>
+                    <span className="nh-stat-chip">
+                      RS {Math.round(p.rightStickDeadzone * 100)}%
+                    </span>
+                    {remapCount > 0 && <span className="nh-stat-chip">{remapCount} Remap</span>}
+                    {turboCount > 0 && <span className="nh-stat-chip">{turboCount} Turbo</span>}
                   </div>
 
-                  <div className="profile-actions">
-                    <button
-                      type="button"
-                      className={isActive ? "btn-selected" : "btn-primary"}
+                  <div className="coss-row-actions">
+                    <Button
+                      size="sm"
+                      variant={isActive ? "outline" : "primary"}
                       disabled={isActive}
                       onClick={() => onSelectProfile(p.id)}
                     >
-                      {isActive ? "Active" : "Set Active"}
-                    </button>
-                    <button type="button" onClick={() => startEdit(p)}>
-                      Edit
-                    </button>
-                    <button type="button" onClick={() => onDuplicateProfile(p.id)}>
-                      Duplicate
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-danger"
+                      <Check size={13} />
+                      {isActive ? (isPt ? "Ativo" : "Active") : isPt ? "Ativar" : "Activate"}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => startEdit(p)}>
+                      <Edit3 size={13} />
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => onDuplicateProfile(p.id)}>
+                      <Copy size={13} />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
                       disabled={config.profiles.length <= 1 || p.id === "default"}
                       onClick={() => onDeleteProfile(p.id)}
                     >
-                      Delete
-                    </button>
+                      <Trash2 size={13} />
+                    </Button>
                   </div>
                 </>
               )}
             </div>
           );
         })}
-      </section>
-    </div>
+      </div>
+    </Card>
   );
 }

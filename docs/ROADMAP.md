@@ -2,7 +2,7 @@
 
 **Objetivo:** MVP funcional (`v0.1`) para o **GameSir T4 Nova Lite** no Windows  
 **Estimativa inicial:** 7–14 dias (tarefas pequenas e verificáveis)  
-**Estado atual:** **MVP `v0.1` concluído!** (Fases 1–6 entregues)
+**Estado atual:** **v0.2 concluída!** (Fases 1–6 + melhorias inspiradas na análise técnica do `NovaHub`)
 
 ---
 

@@ -57,15 +57,22 @@ fn read_device_info(slot: u32) -> Option<DeviceInfo> {
     let mut bat: XINPUT_BATTERY_INFORMATION = unsafe { std::mem::zeroed() };
     let bat_res = unsafe { XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut bat) };
     let battery = if bat_res == ERROR_SUCCESS {
+        let level_value = if bat.BatteryLevel <= 3 {
+            Some(bat.BatteryLevel)
+        } else {
+            None
+        };
         BatteryInfo {
             battery_type: map_battery_type(bat.BatteryType),
             level: map_battery_level(bat.BatteryLevel),
+            level_value,
             exact_percent_supported: false,
         }
     } else {
         BatteryInfo {
             battery_type: "Unknown".to_string(),
             level: "Unknown".to_string(),
+            level_value: None,
             exact_percent_supported: false,
         }
     };
@@ -150,4 +157,25 @@ impl ControllerBackend for XInputBackend {
             Err("XInput is only supported on Windows".to_string())
         }
     }
+}
+
+/// Pulses both motors 3 times at the requested percentage (0..=100) without blocking the caller.
+pub fn pulse_vibration_3x(slot: u32, level_percent: u8) {
+    let pct = level_percent.min(100);
+    std::thread::spawn(move || {
+        let backend = XInputBackend::new();
+        if pct == 0 {
+            let _ = backend.set_vibration(slot, 0, 0);
+            return;
+        }
+        let intensity = ((u16::MAX as f32) * (pct as f32 / 100.0)).round() as u16;
+        for i in 0..3 {
+            let _ = backend.set_vibration(slot, intensity, intensity);
+            std::thread::sleep(std::time::Duration::from_millis(110));
+            let _ = backend.set_vibration(slot, 0, 0);
+            if i < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(90));
+            }
+        }
+    });
 }
